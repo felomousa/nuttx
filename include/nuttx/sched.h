@@ -940,6 +940,14 @@ extern clock_t g_busywait_max[CPU_SETSIZE];
 extern clock_t g_busywait_total[CPU_SETSIZE];
 #endif /* CONFIG_SCHED_CRITMONITOR_MAXTIME_BUSYWAIT >= 0 */
 
+#ifdef CONFIG_SCHED_READYLIST_STATS
+/* Number of entries stepped over by the most recent sorted insertion into
+ * the ready-to-run list.
+ */
+
+extern uint32_t g_readylist_visits;
+#endif
+
 /* g_running_tasks[] holds a references to the running task for each CPU.
  * It is valid only when up_interrupt_context() returns true.
  */
