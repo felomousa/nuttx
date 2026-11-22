@@ -33,6 +33,7 @@
 #include <sys/wait.h>
 #include <stdbool.h>
 #include <sched.h>
+#include <strings.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/queue.h>
@@ -173,6 +174,23 @@ typedef struct tasklist_s tasklist_table_t[NUM_TASK_STATES];
 
 DECLARE_PER_CPU_BMP(dq_queue_t, g_readytorun);
 #define g_readytorun this_cpu_var_bmp(g_readytorun)
+
+#ifdef CONFIG_SCHED_READYLIST_INDEX
+/* Index beside g_readytorun.  One structure, so that a single base address
+ * reaches every field.
+ */
+
+#  define READYMAP_NWORDS ((SCHED_PRIORITY_MAX + 32) / 32)
+
+struct readyindex_s
+{
+  FAR struct tcb_s *tail[SCHED_PRIORITY_MAX + 1]; /* Last TCB per priority */
+  uint32_t map[READYMAP_NWORDS];                  /* Priorities with a TCB */
+  uint32_t summary;                               /* Words of map not zero */
+};
+
+extern struct readyindex_s g_readyindex;
+#endif
 
 #ifdef CONFIG_SMP
 /* In order to support SMP, the function of the g_readytorun list changes,
@@ -341,6 +359,15 @@ void nxsched_add_blocked(FAR struct tcb_s *btcb, tstate_t task_state);
 void nxsched_remove_blocked(FAR struct tcb_s *btcb);
 int  nxsched_set_priority(FAR struct tcb_s *tcb, int sched_priority);
 void nxsched_releasepid(pid_t pid);
+
+#ifdef CONFIG_SCHED_READYLIST_INDEX
+void nxsched_readylist_setprio(FAR struct tcb_s *tcb, int sched_priority);
+#  ifdef CONFIG_DEBUG_ASSERTIONS
+void nxsched_readylist_verify(void);
+#  else
+#    define nxsched_readylist_verify()
+#  endif
+#endif
 
 /* Release the vfork() parent suspended on this child, if there is one.
  * Called from nxsched_release_tcb(), the last point in the child's life --
@@ -521,6 +548,117 @@ FAR char **nxsched_get_stackargs(FAR struct tcb_s *tcb);
 /****************************************************************************
  * Inline functions
  ****************************************************************************/
+
+#ifdef CONFIG_SCHED_READYLIST_INDEX
+/* Record tcb as the last ready TCB at its priority.  The caller has linked
+ * tcb into g_readytorun after every other ready TCB of the same priority.
+ */
+
+static inline_function void nxsched_readylist_mark(FAR struct tcb_s *tcb)
+{
+  int prio = tcb->sched_priority;
+
+  g_readyindex.tail[prio] = tcb;
+  g_readyindex.map[prio / 32] |= (uint32_t)1 << (prio % 32);
+  g_readyindex.summary |= (uint32_t)1 << (prio / 32);
+}
+
+/* Update the index for the removal of tcb from g_readytorun.  Must be
+ * called before tcb is unlinked, while tcb->blink is still valid.  TCBs of
+ * the same priority are adjacent, so if tcb is the last one at its
+ * priority, the TCB before it is either the new last one or of a higher
+ * priority.
+ */
+
+static inline_function void nxsched_readylist_unmark(FAR struct tcb_s *tcb)
+{
+  FAR struct tcb_s *prev = tcb->blink;
+  int prio = tcb->sched_priority;
+
+  if (g_readyindex.tail[prio] == tcb)
+    {
+      if (prev != NULL && prev->sched_priority == prio)
+        {
+          g_readyindex.tail[prio] = prev;
+        }
+      else
+        {
+          g_readyindex.tail[prio] = NULL;
+          g_readyindex.map[prio / 32] &= ~((uint32_t)1 << (prio % 32));
+          if (g_readyindex.map[prio / 32] == 0)
+            {
+              g_readyindex.summary &= ~((uint32_t)1 << (prio / 32));
+            }
+        }
+    }
+}
+
+/* Insert tcb into g_readytorun after every ready TCB of a priority greater
+ * than or equal to its own, the same position nxsched_add_prioritized()
+ * finds, but without walking the list.  Returns true if tcb is the new
+ * head.  The caller has established a critical section.
+ */
+
+static inline_function bool nxsched_readylist_insert(FAR struct tcb_s *tcb)
+{
+  FAR struct tcb_s *prev;
+  int prio = tcb->sched_priority;
+  int word = prio / 32;
+  uint32_t bits;
+
+  DEBUGASSERT(prio >= SCHED_PRIORITY_MIN);
+
+  /* Above the head, so above every ready TCB: it becomes the new head */
+
+  if (prio > this_task()->sched_priority)
+    {
+      dq_addfirst((FAR dq_entry_t *)tcb, list_readytorun());
+      nxsched_readylist_mark(tcb);
+      nxsched_readylist_verify();
+      return true;
+    }
+
+  /* After the last ready TCB at this priority, if there is one.  Its bits
+   * are already set, so only the tail moves.
+   */
+
+  prev = g_readyindex.tail[prio];
+  if (prev != NULL)
+    {
+      g_readyindex.tail[prio] = tcb;
+    }
+  else
+    {
+      /* Otherwise after the last one at the nearest higher priority, which
+       * exists because the head is above.  Keep only the bits above prio in
+       * its word, or else go to the next word that is not zero, found in
+       * the summary.
+       */
+
+      bits = g_readyindex.map[word] & ~(((uint32_t)2 << (prio % 32)) - 1);
+      if (bits == 0)
+        {
+          bits = g_readyindex.summary & ~(((uint32_t)2 << word) - 1);
+          word = ffs((int)bits) - 1;
+          bits = g_readyindex.map[word];
+        }
+
+      DEBUGASSERT(bits != 0);
+      prev = g_readyindex.tail[word * 32 + ffs((int)bits) - 1];
+      nxsched_readylist_mark(tcb);
+    }
+
+  /* The IDLE task is always last and below prio, so prev is never last */
+
+  DEBUGASSERT(prev->flink != NULL);
+  tcb->flink         = prev->flink;
+  tcb->blink         = prev;
+  prev->flink->blink = tcb;
+  prev->flink        = tcb;
+  nxsched_readylist_verify();
+  return false;
+}
+#endif
 
 /* Single body for both forms: inline in every caller, or emitted once by
  * sched_addprioritized.c (which defines SCHED_ADDPRIORITIZED_IMPL).

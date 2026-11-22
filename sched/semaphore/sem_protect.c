@@ -76,7 +76,11 @@ int nxsem_protect_wait(FAR sem_t *sem)
         }
 
       sem->saved = rtcb->sched_priority;
+#ifdef CONFIG_SCHED_READYLIST_INDEX
+      nxsched_readylist_setprio(rtcb, sem->ceiling);
+#else
       rtcb->sched_priority = sem->ceiling;
+#endif
     }
 
   return OK;
@@ -117,7 +121,11 @@ void nxsem_protect_post(FAR sem_t *sem)
 
           /* Restore original priority but keep queue position */
 
+#ifdef CONFIG_SCHED_READYLIST_INDEX
+          nxsched_readylist_setprio(this_task(), sem->saved);
+#else
           this_task()->sched_priority = sem->saved;
+#endif
         }
       else
         {
