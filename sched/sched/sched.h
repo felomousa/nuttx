@@ -31,6 +31,7 @@
 
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <sched.h>
 #include <strings.h>
@@ -176,20 +177,23 @@ DECLARE_PER_CPU_BMP(dq_queue_t, g_readytorun);
 #define g_readytorun this_cpu_var_bmp(g_readytorun)
 
 #ifdef CONFIG_SCHED_READYLIST_INDEX
-/* Index beside g_readytorun.  One structure, so that a single base address
- * reaches every field.
+/* Index beside g_readytorun, one per g_readytorun.  One structure, so that
+ * a single base address reaches every field.  The bitmap words are
+ * unsigned long, searched with ffsl(): a long has at least 32 bits, while
+ * an int may have only 16.
  */
 
-#  define READYMAP_NWORDS ((SCHED_PRIORITY_MAX + 32) / 32)
+#  define READYMAP_NWORDS ((SCHED_PRIORITY_MAX + LONG_BIT) / LONG_BIT)
 
 struct readyindex_s
 {
   FAR struct tcb_s *tail[SCHED_PRIORITY_MAX + 1]; /* Last TCB per priority */
-  uint32_t map[READYMAP_NWORDS];                  /* Priorities with a TCB */
-  uint32_t summary;                               /* Words of map not zero */
+  unsigned long map[READYMAP_NWORDS];             /* Priorities with a TCB */
+  unsigned long summary;                          /* Words of map not zero */
 };
 
-extern struct readyindex_s g_readyindex;
+DECLARE_PER_CPU_BMP(struct readyindex_s, g_readyindex);
+#define g_readyindex this_cpu_var_bmp(g_readyindex)
 #endif
 
 #ifdef CONFIG_SMP
@@ -559,8 +563,8 @@ static inline_function void nxsched_readylist_mark(FAR struct tcb_s *tcb)
   int prio = tcb->sched_priority;
 
   g_readyindex.tail[prio] = tcb;
-  g_readyindex.map[prio / 32] |= (uint32_t)1 << (prio % 32);
-  g_readyindex.summary |= (uint32_t)1 << (prio / 32);
+  g_readyindex.map[prio / LONG_BIT] |= 1ul << (prio % LONG_BIT);
+  g_readyindex.summary |= 1ul << (prio / LONG_BIT);
 }
 
 /* Update the index for the removal of tcb from g_readytorun.  Must be
@@ -584,10 +588,10 @@ static inline_function void nxsched_readylist_unmark(FAR struct tcb_s *tcb)
       else
         {
           g_readyindex.tail[prio] = NULL;
-          g_readyindex.map[prio / 32] &= ~((uint32_t)1 << (prio % 32));
-          if (g_readyindex.map[prio / 32] == 0)
+          g_readyindex.map[prio / LONG_BIT] &= ~(1ul << (prio % LONG_BIT));
+          if (g_readyindex.map[prio / LONG_BIT] == 0)
             {
-              g_readyindex.summary &= ~((uint32_t)1 << (prio / 32));
+              g_readyindex.summary &= ~(1ul << (prio / LONG_BIT));
             }
         }
     }
@@ -603,8 +607,8 @@ static inline_function bool nxsched_readylist_insert(FAR struct tcb_s *tcb)
 {
   FAR struct tcb_s *prev;
   int prio = tcb->sched_priority;
-  int word = prio / 32;
-  uint32_t bits;
+  int word = prio / LONG_BIT;
+  unsigned long bits;
 
   DEBUGASSERT(prio >= SCHED_PRIORITY_MIN);
 
@@ -635,16 +639,16 @@ static inline_function bool nxsched_readylist_insert(FAR struct tcb_s *tcb)
        * the summary.
        */
 
-      bits = g_readyindex.map[word] & ~(((uint32_t)2 << (prio % 32)) - 1);
+      bits = g_readyindex.map[word] & ~((2ul << (prio % LONG_BIT)) - 1);
       if (bits == 0)
         {
-          bits = g_readyindex.summary & ~(((uint32_t)2 << word) - 1);
-          word = ffs((int)bits) - 1;
+          bits = g_readyindex.summary & ~((2ul << word) - 1);
+          word = ffsl((long)bits) - 1;
           bits = g_readyindex.map[word];
         }
 
       DEBUGASSERT(bits != 0);
-      prev = g_readyindex.tail[word * 32 + ffs((int)bits) - 1];
+      prev = g_readyindex.tail[word * LONG_BIT + ffsl((long)bits) - 1];
       nxsched_readylist_mark(tcb);
     }
 

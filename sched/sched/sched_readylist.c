@@ -39,7 +39,9 @@
  * Public Data
  ****************************************************************************/
 
-struct readyindex_s g_readyindex;
+#undef g_readyindex
+DEFINE_PER_CPU_BSS_BMP(struct readyindex_s, g_readyindex);
+#define g_readyindex this_cpu_var_bmp(g_readyindex)
 
 /****************************************************************************
  * Public Functions
@@ -110,8 +112,8 @@ void nxsched_readylist_verify(void)
       if (next == NULL || next->sched_priority != prio)
         {
           DEBUGASSERT(g_readyindex.tail[prio] == tcb);
-          DEBUGASSERT(g_readyindex.map[prio / 32] &
-                      ((uint32_t)1 << (prio % 32)));
+          DEBUGASSERT(g_readyindex.map[prio / LONG_BIT] &
+                      (1ul << (prio % LONG_BIT)));
           groups++;
         }
     }
@@ -120,21 +122,21 @@ void nxsched_readylist_verify(void)
     {
       if (g_readyindex.tail[prio] != NULL)
         {
-          DEBUGASSERT(g_readyindex.map[prio / 32] &
-                      ((uint32_t)1 << (prio % 32)));
+          DEBUGASSERT(g_readyindex.map[prio / LONG_BIT] &
+                      (1ul << (prio % LONG_BIT)));
           found++;
         }
       else
         {
-          DEBUGASSERT((g_readyindex.map[prio / 32] &
-                       ((uint32_t)1 << (prio % 32))) == 0);
+          DEBUGASSERT((g_readyindex.map[prio / LONG_BIT] &
+                       (1ul << (prio % LONG_BIT))) == 0);
         }
     }
 
   for (prio = 0; prio < READYMAP_NWORDS; prio++)
     {
       DEBUGASSERT((g_readyindex.map[prio] != 0) ==
-                  ((g_readyindex.summary & ((uint32_t)1 << prio)) != 0));
+                  ((g_readyindex.summary & (1ul << prio)) != 0));
     }
 
   DEBUGASSERT(found == groups);

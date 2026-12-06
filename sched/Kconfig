@@ -1153,8 +1153,9 @@ config SCHED_READYLIST_INDEX
 		of with a walk of the list.  The time spent with interrupts
 		disabled no longer depends on the number of ready tasks.  The order
 		of the list does not change.  It costs one pointer per priority
-		plus 36 bytes of RAM.  When enabled, SCHED_READYLIST_STATS no longer counts
-		ready-to-run insertions, because there is no walk to count.
+		plus 36 bytes of RAM (40 where a long has 64 bits).  When enabled,
+		SCHED_READYLIST_STATS no longer counts ready-to-run insertions,
+		because there is no walk to count.
 
 config SCHED_CRITMONITOR
 	bool "Enable Critical Section monitoring"
